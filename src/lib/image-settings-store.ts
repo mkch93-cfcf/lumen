@@ -1,15 +1,14 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
-import { coerceImageRequest, type ImageRequest } from "@/lib/gemini/image-capabilities";
-import { DEFAULT_IMAGE_MODEL } from "@/lib/gemini/models";
+import { coerceImageSettings, DEFAULT_IMAGE_SETTINGS, type ImageSettings } from "@/lib/image-settings";
 
-const IMAGE_KEY = "lumen.imageSettings.v1";
+const SETTINGS_KEY = "lumen.imageSettings.v2";
+const LEGACY_SETTINGS_KEY = "lumen.imageSettings.v1";
 const CHAT_SEARCH_KEY = "lumen.chatGoogleSearch";
 
 const listeners = new Set<() => void>();
-const serverSnapshot = coerceImageRequest({ model: DEFAULT_IMAGE_MODEL });
-let imageSnapshot: ImageRequest = serverSnapshot;
+let imageSnapshot: ImageSettings = DEFAULT_IMAGE_SETTINGS;
 let chatSearchSnapshot = false;
 
 function emit() {
@@ -21,29 +20,36 @@ export function subscribeImageSettings(listener: () => void) {
   return () => listeners.delete(listener);
 }
 
-function readRaw(): Partial<ImageRequest> {
+function parse(value: string | null): unknown {
+  if (value === null) return null;
   try {
-    const parsed: unknown = JSON.parse(window.localStorage.getItem(IMAGE_KEY) ?? "{}");
-    return typeof parsed === "object" && parsed !== null ? (parsed as Partial<ImageRequest>) : {};
+    return JSON.parse(value) as unknown;
   } catch {
-    return {};
+    return null;
   }
 }
 
-export function readImageSettings(): ImageRequest {
-  const next = coerceImageRequest(readRaw(), DEFAULT_IMAGE_MODEL);
+/** Reads v2, falling back to the v1 flat shape so a saved choice survives. */
+function readStored(): unknown {
+  const current = window.localStorage.getItem(SETTINGS_KEY);
+  if (current !== null) return parse(current);
+  return parse(window.localStorage.getItem(LEGACY_SETTINGS_KEY));
+}
+
+export function readImageSettings(): ImageSettings {
+  const next = coerceImageSettings(readStored());
   if (JSON.stringify(next) !== JSON.stringify(imageSnapshot)) imageSnapshot = next;
   return imageSnapshot;
 }
 
-export function writeImageSettings(next: ImageRequest) {
-  imageSnapshot = coerceImageRequest(next, next.model);
-  window.localStorage.setItem(IMAGE_KEY, JSON.stringify(imageSnapshot));
+export function writeImageSettings(next: ImageSettings) {
+  imageSnapshot = coerceImageSettings(next);
+  window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(imageSnapshot));
   emit();
 }
 
-export function useImageSettings(): ImageRequest {
-  return useSyncExternalStore(subscribeImageSettings, readImageSettings, () => serverSnapshot);
+export function useImageSettings(): ImageSettings {
+  return useSyncExternalStore(subscribeImageSettings, readImageSettings, () => DEFAULT_IMAGE_SETTINGS);
 }
 
 export function readChatGoogleSearch(): boolean {

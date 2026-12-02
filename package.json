@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start -p 3847",
     "lint": "eslint",
-    "test": "tsx --test src/lib/gemini/errors.test.ts src/lib/gemini/keys.test.ts src/lib/gemini/mock.test.ts src/lib/gemini/text-models.test.ts src/lib/gemini/image-capabilities.test.ts src/lib/sse.test.ts src/lib/references.test.ts src/lib/download.test.ts src/lib/templates/placeholders.test.ts src/lib/templates/storage.test.ts src/lib/templates/wildcards.test.ts"
+    "test": "tsx --test src/lib/gemini/errors.test.ts src/lib/gemini/keys.test.ts src/lib/gemini/mock.test.ts src/lib/gemini/text-models.test.ts src/lib/gemini/image-capabilities.test.ts src/lib/sse.test.ts src/lib/references.test.ts src/lib/download.test.ts src/lib/templates/placeholders.test.ts src/lib/templates/storage.test.ts src/lib/templates/wildcards.test.ts src/lib/atlascloud/seedream.test.ts src/lib/atlascloud/timeout.test.ts src/lib/atlascloud/queue.test.ts src/lib/image-settings.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

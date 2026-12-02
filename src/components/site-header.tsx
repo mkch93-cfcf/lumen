@@ -40,9 +40,9 @@ export function SiteHeader() {
           ))}
         </nav>
       </div>
-      {config?.mock ? (
+      {config?.mock || config?.atlasMock ? (
         <p className="border-t border-border/70 bg-accent px-4 py-1.5 text-center text-xs text-accent-foreground">
-          Local preview. Gemini responses are mocked and no API key is sent.
+          Local preview. Responses are mocked and no API key is sent.
         </p>
       ) : null}
     </header>

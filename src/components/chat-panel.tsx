@@ -205,11 +205,11 @@ export function ChatPanel() {
           messages: history,
           model: modelId,
           googleSearch: searchAllowed && chatSearch,
-          imageModel: settings.model,
-          imageSize: settings.size,
-          thinkingLevel: settings.thinking,
-          imageGoogleSearch: settings.googleSearch,
-          imageImageSearch: settings.imageSearch,
+          imageModel: settings.gemini.model,
+          imageSize: settings.gemini.size,
+          thinkingLevel: settings.gemini.thinking,
+          imageGoogleSearch: settings.gemini.googleSearch,
+          imageImageSearch: settings.gemini.imageSearch,
         }),
         signal: controller.signal,
       });
@@ -317,7 +317,7 @@ export function ChatPanel() {
         />
       </div>
       <div className="border-b border-border/80 px-4 py-3 md:px-6">
-        <ImageControls settings={settings} onChange={(patch) => writeImageSettings({ ...settings, ...patch })} />
+        <ImageControls settings={settings} onChange={writeImageSettings} />
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-6 md:px-6">
         {messages.length === 0 ? (

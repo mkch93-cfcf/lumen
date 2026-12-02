@@ -16,7 +16,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useKeyStatus } from "@/components/providers";
-import { isPlausibleUserKey } from "@/lib/gemini/user-key";
+import { isPlausibleUserKey } from "@/lib/api-key";
 
 export function keyStatusLabel(input: {
   userKey: string;
@@ -30,12 +30,14 @@ export function keyStatusLabel(input: {
   return "Server key";
 }
 
+function lastFour(key: string): string {
+  return key.slice(-4);
+}
+
 export function SettingsDialog() {
-  const { userKey, config, saveUserKey, clearUserKey } = useKeyStatus();
+  const { userKey, atlasKey, config, saveUserKey, clearUserKey, saveAtlasKey, clearAtlasKey } =
+    useKeyStatus();
   const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState("");
-  const [visible, setVisible] = useState(false);
-  const [error, setError] = useState("");
 
   const label = keyStatusLabel({
     userKey,
@@ -44,31 +46,8 @@ export function SettingsDialog() {
     mock: config?.mock ?? false,
   });
 
-  function onSave() {
-    const next = draft.trim();
-    if (!isPlausibleUserKey(next)) {
-      setError("Paste a key from Google AI Studio, with no spaces.");
-      return;
-    }
-    saveUserKey(next);
-    setDraft("");
-    setError("");
-    setOpen(false);
-    toast.success("Key saved in this browser");
-  }
-
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        if (next) {
-          setDraft("");
-          setVisible(false);
-          setError("");
-        }
-      }}
-    >
+    <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
         <Button variant="outline" size="sm" className="h-8">
           <KeyRound data-icon="inline-start" />
@@ -77,122 +56,175 @@ export function SettingsDialog() {
       </DialogTrigger>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle className="font-heading text-xl">Gemini API key</DialogTitle>
+          <DialogTitle className="font-heading text-xl">API keys</DialogTitle>
           <DialogDescription>
-            Stored only in this browser. Each request sends it to this app so the server can
-            call Gemini, then drops it. It is not written to a database or to server logs.
+            Keys stay in this browser. Each request sends the key it needs to this app so the
+            server can call the provider, then drops it. It is not written to a database or to
+            server logs.
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-3">
-          <StatusCopy userKey={userKey} config={config} />
-          <div className="space-y-2">
-            <Label htmlFor="gemini-key">Your key</Label>
-            <Input
-              id="gemini-key"
-              type={visible ? "text" : "password"}
-              autoComplete="off"
-              spellCheck={false}
-              value={draft}
-              placeholder={userKey ? "Key saved — paste a new one to replace it" : "AIza…"}
-              onChange={(event) => {
-                setDraft(event.target.value);
-                setError("");
-              }}
-              className="h-10"
-              aria-invalid={Boolean(error)}
-            />
-            {error ? (
-              <p className="text-sm text-destructive" role="alert">
-                {error}
-              </p>
-            ) : null}
-          </div>
-          <p className="text-xs leading-5 text-muted-foreground">
-            Create a key in{" "}
-            <a
-              className="underline underline-offset-2"
-              href="https://aistudio.google.com/apikey"
-              target="_blank"
-              rel="noreferrer"
-            >
-              Google AI Studio
-            </a>
-            . If a browser key is set, it is used instead of the server key. A rejected key does
-            not fall back to the server.
-          </p>
+        <div className="space-y-6">
+          <KeySection
+            id="gemini-key"
+            title="Gemini"
+            storedKey={userKey}
+            placeholder="AIza…"
+            status={
+              config?.mock
+                ? "Local preview is on. Gemini is mocked, so no key is sent."
+                : userKey
+                  ? `Chat and Gemini images use your key, ending in ${lastFour(userKey)}.`
+                  : config?.requireUserKey
+                    ? "This deployment requires your own Gemini key. The server key is off for visitors."
+                    : config?.serverKeyAvailable
+                      ? "No browser key yet. Gemini calls use the server key until you add one."
+                      : "No Gemini key is configured. Add yours to chat and generate images."
+            }
+            help={{ href: "https://aistudio.google.com/apikey", label: "Google AI Studio" }}
+            saveLabel="Save key"
+            onSave={saveUserKey}
+            onClear={clearUserKey}
+          />
+          <KeySection
+            id="atlascloud-key"
+            title="AtlasCloud"
+            storedKey={atlasKey}
+            placeholder="Paste your AtlasCloud key"
+            status={
+              config?.atlasMock
+                ? "Local preview is on. AtlasCloud is mocked, so no key is sent."
+                : atlasKey
+                  ? `Seedream uses your AtlasCloud key, ending in ${lastFour(atlasKey)}.`
+                  : config?.requireUserKey
+                    ? "This deployment requires your own AtlasCloud key. The server key is off for visitors."
+                    : config?.serverAtlasKeyAvailable
+                      ? "No browser key yet. AtlasCloud calls use the server key until you add one."
+                      : "No AtlasCloud key yet. Add one to generate or edit with Seedream."
+            }
+            help={{ href: "https://console.atlascloud.ai", label: "AtlasCloud console" }}
+            saveLabel="Save key"
+            onSave={saveAtlasKey}
+            onClear={clearAtlasKey}
+          />
         </div>
 
-        <DialogFooter className="sm:justify-between">
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={() => setVisible((value) => !value)}
-          >
-            {visible ? "Hide" : "Show"}
+        <DialogFooter className="sm:justify-start">
+          <Button type="button" variant="ghost" onClick={() => setOpen(false)}>
+            Close
           </Button>
-          <div className="flex gap-2">
-            {userKey ? (
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => {
-                  clearUserKey();
-                  setDraft("");
-                  toast("Browser key removed");
-                }}
-              >
-                Clear
-              </Button>
-            ) : null}
-            <Button type="button" onClick={onSave} className="h-9 px-4">
-              Save key
-            </Button>
-          </div>
         </DialogFooter>
       </DialogContent>
     </Dialog>
   );
 }
 
-function StatusCopy({
-  userKey,
-  config,
+function KeySection({
+  id,
+  title,
+  storedKey,
+  placeholder,
+  status,
+  help,
+  saveLabel,
+  onSave,
+  onClear,
 }: {
-  userKey: string;
-  config: ReturnType<typeof useKeyStatus>["config"];
+  id: string;
+  title: string;
+  storedKey: string;
+  placeholder: string;
+  status: string;
+  help: { href: string; label: string };
+  saveLabel: string;
+  onSave: (key: string) => void;
+  onClear: () => void;
 }) {
-  if (config?.mock) {
-    return (
-      <p className="rounded-lg bg-muted px-3 py-2 text-sm">
-        Local preview is on. Gemini is mocked, so no key is sent.
-      </p>
-    );
+  const [draft, setDraft] = useState("");
+  const [visible, setVisible] = useState(false);
+  const [error, setError] = useState("");
+
+  function save() {
+    const next = draft.trim();
+    if (!isPlausibleUserKey(next)) {
+      setError("Paste a key with no spaces. A real key is at least 20 characters.");
+      return;
+    }
+    onSave(next);
+    setDraft("");
+    setVisible(false);
+    setError("");
+    toast.success(`${title} key saved in this browser`);
   }
-  if (userKey) {
-    return (
-      <p className="rounded-lg bg-muted px-3 py-2 text-sm">
-        Requests from this browser use your key, ending in {userKey.slice(-4)}.
-      </p>
-    );
-  }
-  if (config?.requireUserKey) {
-    return (
-      <p className="rounded-lg bg-muted px-3 py-2 text-sm">
-        This deployment requires your own key. The server key is turned off for visitors.
-      </p>
-    );
-  }
-  if (config?.serverKeyAvailable) {
-    return (
-      <p className="rounded-lg bg-muted px-3 py-2 text-sm">
-        No browser key yet. Requests use the server key until you add one.
-      </p>
-    );
-  }
+
   return (
-    <p className="rounded-lg bg-muted px-3 py-2 text-sm">
-      No key is configured. Add yours to chat and generate images.
-    </p>
+    <section className="space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <Label htmlFor={id} className="text-sm font-semibold">
+          {title} key
+        </Label>
+        <button
+          type="button"
+          className="text-xs text-muted-foreground underline-offset-2 hover:underline"
+          onClick={() => setVisible((value) => !value)}
+        >
+          {visible ? "Hide" : "Show"}
+        </button>
+      </div>
+      <p className="rounded-lg bg-muted px-3 py-2 text-sm">{status}</p>
+      <div className="space-y-2">
+        <Input
+          id={id}
+          type={visible ? "text" : "password"}
+          autoComplete="off"
+          spellCheck={false}
+          value={draft}
+          placeholder={storedKey ? "Key saved — paste a new one to replace it" : placeholder}
+          onChange={(event) => {
+            setDraft(event.target.value);
+            setError("");
+          }}
+          className="h-10"
+          aria-invalid={Boolean(error)}
+        />
+        {error ? (
+          <p className="text-sm text-destructive" role="alert">
+            {error}
+          </p>
+        ) : null}
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex gap-2">
+          {storedKey ? (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                onClear();
+                setDraft("");
+                toast(`${title} key removed`);
+              }}
+            >
+              Clear
+            </Button>
+          ) : null}
+          <Button type="button" onClick={save} className="h-9 px-4">
+            {saveLabel}
+          </Button>
+        </div>
+        <a
+          className="text-xs text-muted-foreground underline underline-offset-2"
+          href={help.href}
+          target="_blank"
+          rel="noreferrer"
+        >
+          {help.label}
+        </a>
+      </div>
+      <p className="text-xs leading-5 text-muted-foreground">
+        A browser key is used instead of the server key. A rejected key does not fall back to the
+        server.
+      </p>
+    </section>
   );
 }

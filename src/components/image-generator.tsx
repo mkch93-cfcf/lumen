@@ -1,20 +1,31 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ErrorNote } from "@/components/error-note";
 import { ReferenceImages, type LocalReference } from "@/components/reference-images";
 import { ImageControls } from "@/components/image-controls";
 import { GenerationOptions } from "@/components/generation-options";
 import { useImageSettings, writeImageSettings } from "@/lib/image-settings-store";
+import { IMAGE_PROVIDER_IDS } from "@/lib/image-providers";
 import { ImageGrid, type Picture } from "@/components/image-card";
-import { useApi } from "@/components/providers";
+import { useApi, useKeyStatus } from "@/components/providers";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { pollSeedreamJobs } from "@/lib/atlascloud/queue";
+import { DEFAULT_ATLAS_TIMEOUT_MS } from "@/lib/atlascloud/timeout";
 import type { AspectRatio } from "@/lib/gemini/models";
+
+type ImagesResponse = {
+  images?: Picture[];
+  jobs?: { id: string; prompt: string }[];
+  notice?: string;
+  error?: { message?: string };
+};
 
 export function ImageGenerator() {
   const api = useApi();
+  const { config } = useKeyStatus();
   const settings = useImageSettings();
   const [prompt, setPrompt] = useState("");
   const [references, setReferences] = useState<LocalReference[]>([]);
@@ -24,46 +35,86 @@ export function ImageGenerator() {
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
+
+  // Seedream edits an image you supply, so a reference is mandatory there.
+  const needsReference = settings.provider === "atlascloud" && references.length === 0;
 
   async function onSubmit(event: React.FormEvent) {
     event.preventDefault();
     const trimmed = prompt.trim();
-    if (!trimmed || loading) return;
+    if (!trimmed || loading || needsReference) return;
+
     setLoading(true);
     setError("");
     setNotice("");
+    setImages([]);
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     try {
       const response = await api("/api/images", {
         method: "POST",
         body: JSON.stringify({
+          provider: settings.provider,
           prompt: trimmed,
           aspectRatio,
           count,
-          imageModel: settings.model,
-          imageSize: settings.size,
-          thinkingLevel: settings.thinking,
-          googleSearch: settings.googleSearch,
-          imageSearch: settings.imageSearch,
+          imageModel: settings.gemini.model,
+          imageSize: settings.gemini.size,
+          thinkingLevel: settings.gemini.thinking,
+          googleSearch: settings.gemini.googleSearch,
+          imageSearch: settings.gemini.imageSearch,
+          ...(settings.provider === "atlascloud" ? { seedream: settings.atlascloud } : {}),
           references: references.map(({ mimeType, data }) => ({ mimeType, data })),
         }),
+        signal: controller.signal,
       });
-      const data = (await response.json()) as {
-        images?: Picture[];
-        notice?: string;
-        error?: { message?: string };
-      };
+      const data = (await response.json()) as ImagesResponse;
       if (!response.ok) {
-        setImages([]);
         setError(data.error?.message ?? "The image request failed.");
         return;
       }
+
+      // AtlasCloud returns ids; the pictures arrive over the following polls.
+      if (data.jobs?.length) {
+        const results = await pollSeedreamJobs({
+          api,
+          jobs: data.jobs,
+          outputFormat: settings.atlascloud.outputFormat,
+          budgetMs: config?.atlasTimeoutMs ?? DEFAULT_ATLAS_TIMEOUT_MS,
+          signal: controller.signal,
+          onProgress: (jobs) =>
+            setImages(jobs.flatMap((job) => (job.image ? [job.image] : []))),
+        });
+
+        const failed = results.filter((job) => job.status === "failed");
+        if (!results.some((job) => job.image)) {
+          setError(failed[0]?.error ?? "The model finished without an image.");
+          return;
+        }
+        setNotice(
+          failed.length > 0
+            ? `${failed.length} of ${results.length} variations failed. The rest are shown below.`
+            : (data.notice ?? ""),
+        );
+        return;
+      }
+
       setImages(data.images ?? []);
       setNotice(data.notice ?? "");
       if (!data.images?.length) setError("The model finished without an image.");
-    } catch {
-      setError("The image request failed before a response arrived.");
+    } catch (caught) {
+      if (caught instanceof Error && caught.name === "AbortError") {
+        setNotice("Stopped waiting. AtlasCloud may still finish the job.");
+      } else if (caught instanceof TypeError) {
+        setError("The image request failed before a response arrived.");
+      } else {
+        setError(caught instanceof Error ? caught.message : "The image request failed.");
+      }
     } finally {
       setLoading(false);
+      abortRef.current = null;
     }
   }
 
@@ -98,11 +149,39 @@ export function ImageGenerator() {
             count={count}
             onAspectRatio={setAspectRatio}
             onCount={setCount}
+            showAspectRatio={settings.provider === "gemini"}
           />
-          <ImageControls settings={settings} onChange={(patch) => writeImageSettings({ ...settings, ...patch })} />
-          <Button type="submit" disabled={loading || !prompt.trim()} className="h-10 px-5">
-            {loading ? "Generating…" : "Generate"}
-          </Button>
+          <ImageControls
+            settings={settings}
+            onChange={writeImageSettings}
+            providers={IMAGE_PROVIDER_IDS}
+          />
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="submit"
+                disabled={loading || !prompt.trim() || needsReference}
+                className="h-10 px-5"
+              >
+                {loading ? "Generating…" : "Generate"}
+              </Button>
+              {loading ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="h-10"
+                  onClick={() => abortRef.current?.abort()}
+                >
+                  Stop waiting
+                </Button>
+              ) : null}
+            </div>
+            {needsReference ? (
+              <p className="text-xs text-muted-foreground">
+                Attach at least one reference image to use Seedream.
+              </p>
+            ) : null}
+          </div>
         </div>
       </form>
 
@@ -110,10 +189,18 @@ export function ImageGenerator() {
         {error ? <ErrorNote message={error} /> : null}
         {notice ? <p className="text-sm text-muted-foreground">{notice}</p> : null}
         {loading ? (
-          <div className="grid gap-4 sm:grid-cols-2" aria-hidden="true">
-            {Array.from({ length: count }, (_, index) => (
-              <div key={index} className="h-64 animate-pulse rounded-2xl bg-muted" />
-            ))}
+          <div className="space-y-2">
+            <div className="grid gap-4 sm:grid-cols-2" aria-hidden="true">
+              {Array.from({ length: count }, (_, index) => (
+                <div key={index} className="h-64 animate-pulse rounded-2xl bg-muted" />
+              ))}
+            </div>
+            {settings.provider === "atlascloud" ? (
+              <p className="text-sm text-muted-foreground" aria-live="polite">
+                Seedream can take a few minutes at large sizes. Finished variations appear here as
+                they arrive.
+              </p>
+            ) : null}
           </div>
         ) : null}
         {!loading && images.length > 0 ? <ImageGrid images={images} /> : null}

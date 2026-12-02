@@ -1,5 +1,13 @@
 import { GoogleGenAI } from "@google/genai";
 import { z } from "zod";
+import { submitSeedreamJob } from "@/lib/atlascloud/client";
+import { atlascloudKeyFromRequest, atlascloudMockEnabled, atlascloudModel } from "@/lib/atlascloud/env";
+import {
+  SEEDREAM_OUTPUT_FORMATS,
+  SEEDREAM_PROMPT_MODES,
+  SEEDREAM_THINKING,
+  validateSeedreamRequest,
+} from "@/lib/atlascloud/seedream";
 import { AppError, errorBody, toAppError } from "@/lib/gemini/errors";
 import { keyFromRequest, mockEnabled, imageModel } from "@/lib/gemini/env";
 import { generateImage, type ReferenceImage } from "@/lib/gemini/images";
@@ -11,6 +19,7 @@ import {
 import { mockImages } from "@/lib/gemini/mock";
 import { ASPECT_RATIOS, MAX_IMAGE_COUNT } from "@/lib/gemini/models";
 
+/** Submitting a job is quick; the waiting happens in `/api/images/status`. */
 export const maxDuration = 60;
 
 const referenceSchema = z.object({
@@ -18,7 +27,15 @@ const referenceSchema = z.object({
   data: z.string().min(1).max(1_500_000),
 });
 
+const seedreamSchema = z.object({
+  size: z.string().min(1).max(32).optional(),
+  thinking: z.enum(SEEDREAM_THINKING).optional(),
+  promptOptimizationMode: z.enum(SEEDREAM_PROMPT_MODES).optional(),
+  outputFormat: z.enum(SEEDREAM_OUTPUT_FORMATS).optional(),
+});
+
 const bodySchema = z.object({
+  provider: z.enum(["gemini", "atlascloud"]).optional(),
   prompt: z.string().min(1).max(8000).optional(),
   prompts: z.array(z.string().min(1).max(8000)).min(1).max(MAX_IMAGE_COUNT).optional(),
   aspectRatio: z.enum(ASPECT_RATIOS).optional(),
@@ -28,8 +45,75 @@ const bodySchema = z.object({
   thinkingLevel: z.enum(THINKING_LEVELS).nullable().optional(),
   googleSearch: z.boolean().optional(),
   imageSearch: z.boolean().optional(),
+  seedream: seedreamSchema.optional(),
   references: z.array(referenceSchema).max(4).optional(),
 });
+
+type SeedreamInput = z.infer<typeof seedreamSchema>;
+
+/** AtlasCloud queues predictions, so this route only starts them and hands back ids. */
+async function runSeedream(
+  request: Request,
+  jobs: string[],
+  references: ReferenceImage[],
+  input: SeedreamInput | undefined,
+): Promise<Response> {
+  let settings;
+  try {
+    settings = validateSeedreamRequest(input, { referenceCount: references.length });
+  } catch (error) {
+    throw new AppError(
+      "bad_request",
+      400,
+      error instanceof Error ? error.message : "Those Seedream settings are not supported.",
+    );
+  }
+
+  if (atlascloudMockEnabled()) {
+    return Response.json({
+      provider: "atlascloud",
+      images: mockImages(jobs, { references: references.length }),
+    });
+  }
+
+  const decision = atlascloudKeyFromRequest(request);
+  if (!decision.ok) throw decision.error;
+
+  const model = atlascloudModel();
+  const submitted = await Promise.all(
+    jobs.map((prompt) =>
+      submitSeedreamJob({
+        apiKey: decision.apiKey,
+        model,
+        prompt,
+        references,
+        settings,
+        signal: request.signal,
+      }).then(
+        (id) => ({ ok: true as const, id, prompt }),
+        (error: unknown) => ({ ok: false as const, error, prompt }),
+      ),
+    ),
+  );
+
+  const accepted = submitted.flatMap((result) =>
+    result.ok ? [{ id: result.id, prompt: result.prompt }] : [],
+  );
+  if (accepted.length === 0) {
+    const first = submitted.find((result) => !result.ok);
+    throw first && !first.ok ? first.error : new AppError("empty", 502);
+  }
+
+  const failed = submitted.length - accepted.length;
+  return Response.json({
+    provider: "atlascloud",
+    jobs: accepted,
+    notice:
+      failed > 0
+        ? `${failed} of ${submitted.length} variations could not be started.`
+        : undefined,
+  });
+}
 
 export async function POST(request: Request) {
   let apiKey = "";
@@ -64,6 +148,12 @@ export async function POST(request: Request) {
       throw new AppError("bad_request", 400, `Generate up to ${MAX_IMAGE_COUNT} images at a time.`);
     }
 
+    const references: ReferenceImage[] = parsed.data.references ?? [];
+
+    if (parsed.data.provider === "atlascloud") {
+      return await runSeedream(request, jobs, references, parsed.data.seedream);
+    }
+
     let settings;
     try {
       settings = validateImageRequest(
@@ -84,7 +174,6 @@ export async function POST(request: Request) {
       );
     }
 
-    const references: ReferenceImage[] = parsed.data.references ?? [];
     const aspectRatio = parsed.data.aspectRatio;
 
     if (mockEnabled()) {

@@ -1,32 +1,41 @@
-const STORAGE_KEY = "lumen.geminiApiKey";
+const GEMINI_KEY = "lumen.geminiApiKey";
+const ATLASCLOUD_KEY = "lumen.atlascloudApiKey";
 
-const listeners = new Set<() => void>();
+type KeyStore = {
+  subscribe: (listener: () => void) => () => void;
+  getSnapshot: () => string;
+  getServerSnapshot: () => string;
+  save: (key: string) => void;
+  clear: () => void;
+};
 
-function emit() {
-  for (const listener of listeners) listener();
-}
+/** One localStorage-backed store per provider, all with the same shape. */
+function createKeyStore(storageKey: string): KeyStore {
+  const listeners = new Set<() => void>();
 
-export function subscribeUserKey(listener: () => void) {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
+  const emit = () => {
+    for (const listener of listeners) listener();
+  };
+
+  return {
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getSnapshot: () => window.localStorage.getItem(storageKey) ?? "",
+    getServerSnapshot: () => "",
+    save: (key) => {
+      window.localStorage.setItem(storageKey, key);
+      emit();
+    },
+    clear: () => {
+      window.localStorage.removeItem(storageKey);
+      emit();
+    },
   };
 }
 
-export function getUserKeySnapshot() {
-  return window.localStorage.getItem(STORAGE_KEY) ?? "";
-}
-
-export function getUserKeyServerSnapshot() {
-  return "";
-}
-
-export function saveStoredUserKey(key: string) {
-  window.localStorage.setItem(STORAGE_KEY, key);
-  emit();
-}
-
-export function clearStoredUserKey() {
-  window.localStorage.removeItem(STORAGE_KEY);
-  emit();
-}
+export const geminiKeyStore = createKeyStore(GEMINI_KEY);
+export const atlascloudKeyStore = createKeyStore(ATLASCLOUD_KEY);

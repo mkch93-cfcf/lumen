@@ -1,11 +1,11 @@
 "use client";
 
-import { useState, useSyncExternalStore } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { ErrorNote } from "@/components/error-note";
 import { GenerationOptions } from "@/components/generation-options";
 import { ImageGrid, type Picture } from "@/components/image-card";
-import { useApi } from "@/components/providers";
+import { useApi, useKeyStatus } from "@/components/providers";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -16,6 +16,7 @@ import { clientReady, serverNotReady, subscribeToNothing } from "@/lib/hydration
 import { ImageControls } from "@/components/image-controls";
 import { ReferenceImages, type LocalReference } from "@/components/reference-images";
 import { useImageSettings, writeImageSettings } from "@/lib/image-settings-store";
+import { IMAGE_PROVIDER_IDS } from "@/lib/image-providers";
 import { extractPlaceholders, fillTemplate } from "@/lib/templates/placeholders";
 import { extractWildcards, resolveWildcards, type WildcardChoice } from "@/lib/templates/wildcards";
 import {
@@ -31,11 +32,14 @@ import {
   subscribeTemplates,
 } from "@/lib/templates/browser-store";
 import type { PromptTemplate } from "@/lib/templates/types";
+import { pollSeedreamJobs } from "@/lib/atlascloud/queue";
+import { DEFAULT_ATLAS_TIMEOUT_MS } from "@/lib/atlascloud/timeout";
 
 const EMPTY_DRAFT = { name: "", prompt: "A {style} image of {subject}" };
 
 export function TemplateStudio() {
   const api = useApi();
+  const { config } = useKeyStatus();
   const ready = useSyncExternalStore(subscribeToNothing, clientReady, serverNotReady);
   const templates = useSyncExternalStore(
     subscribeTemplates,
@@ -60,6 +64,7 @@ export function TemplateStudio() {
   const [images, setImages] = useState<Picture[]>([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
 
   const selected = templates.find((template) => template.id === selectedId) ?? null;
   const active = isNew ? null : (selected ?? templates[0] ?? null);
@@ -69,6 +74,8 @@ export function TemplateStudio() {
   const filled = fillTemplate(shown.prompt, values);
   const promptToRun = (override ?? filled).trim();
   const dirty = isNew || !active || active.name !== shown.name || active.prompt !== shown.prompt;
+  // Seedream edits an image you supply, so a reference is mandatory there.
+  const needsReference = settings.provider === "atlascloud" && references.length === 0;
 
   function selectTemplate(template: PromptTemplate) {
     setSelectedId(template.id);
@@ -136,7 +143,7 @@ export function TemplateStudio() {
   }
 
   async function generate() {
-    if (!promptToRun || loading) return;
+    if (!promptToRun || loading || needsReference) return;
     const missing = names.filter((name) => !(values[name] ?? "").trim());
     if (override === null && missing.length > 0) {
       setError(`Fill in ${missing.map((name) => name).join(", ")} before generating.`);
@@ -146,24 +153,35 @@ export function TemplateStudio() {
     const plans = Array.from({ length: count }, () =>
       resolveWildcards(promptToRun, wildcardChoices, catalogs),
     );
+    const choicesFor = (index: number) =>
+      Object.entries(plans[index]?.chosen ?? {}).map(([name, value]) => ({ name, value }));
+
     setLoading(true);
     setError("");
+    setImages([]);
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     try {
       const response = await api("/api/images", {
         method: "POST",
         body: JSON.stringify({
+          provider: settings.provider,
           prompts: plans.map((plan) => plan.prompt),
           aspectRatio,
-          imageModel: settings.model,
-          imageSize: settings.size,
-          thinkingLevel: settings.thinking,
-          googleSearch: settings.googleSearch,
-          imageSearch: settings.imageSearch,
+          imageModel: settings.gemini.model,
+          imageSize: settings.gemini.size,
+          thinkingLevel: settings.gemini.thinking,
+          googleSearch: settings.gemini.googleSearch,
+          imageSearch: settings.gemini.imageSearch,
+          ...(settings.provider === "atlascloud" ? { seedream: settings.atlascloud } : {}),
           references: references.map(({ mimeType, data }) => ({ mimeType, data })),
         }),
+        signal: controller.signal,
       });
       const data = (await response.json()) as {
         images?: Picture[];
+        jobs?: { id: string; prompt: string }[];
         error?: { message?: string };
       };
       if (!response.ok) {
@@ -171,17 +189,47 @@ export function TemplateStudio() {
         setError(data.error?.message ?? "The image request failed.");
         return;
       }
+
+      // AtlasCloud returns ids; pictures arrive over the following polls.
+      if (data.jobs?.length) {
+        const results = await pollSeedreamJobs({
+          api,
+          jobs: data.jobs,
+          outputFormat: settings.atlascloud.outputFormat,
+          budgetMs: config?.atlasTimeoutMs ?? DEFAULT_ATLAS_TIMEOUT_MS,
+          signal: controller.signal,
+          onProgress: (jobs) =>
+            setImages(
+              jobs.flatMap((job) =>
+                job.image ? [{ ...job.image, choices: choicesFor(job.index) }] : [],
+              ),
+            ),
+        });
+        if (!results.some((job) => job.image)) {
+          const failed = results.find((job) => job.status === "failed");
+          setError(failed?.error ?? "The model finished without an image.");
+        }
+        return;
+      }
+
       setImages(
         (data.images ?? []).map((image, index) => ({
           ...image,
-          choices: Object.entries(plans[index]?.chosen ?? {}).map(([name, value]) => ({ name, value })),
+          choices: choicesFor(index),
         })),
       );
       if (!data.images?.length) setError("The model finished without an image.");
-    } catch {
-      setError("The image request failed before a response arrived.");
+    } catch (caught) {
+      if (caught instanceof Error && caught.name === "AbortError") {
+        toast("Stopped waiting. AtlasCloud may still finish the job.");
+      } else if (caught instanceof TypeError) {
+        setError("The image request failed before a response arrived.");
+      } else {
+        setError(caught instanceof Error ? caught.message : "The image request failed.");
+      }
     } finally {
       setLoading(false);
+      abortRef.current = null;
     }
   }
 
@@ -367,13 +415,52 @@ export function TemplateStudio() {
             count={count}
             onAspectRatio={setAspectRatio}
             onCount={setCount}
+            showAspectRatio={settings.provider === "gemini"}
           />
-          <ImageControls settings={settings} onChange={(patch) => writeImageSettings({ ...settings, ...patch })} />
+          <ImageControls
+            settings={settings}
+            onChange={writeImageSettings}
+            providers={IMAGE_PROVIDER_IDS}
+          />
           {error ? <ErrorNote message={error} /> : null}
-          <Button type="button" onClick={() => void generate()} disabled={loading || !promptToRun} className="h-10 px-5">
-            {loading ? "Generating…" : "Generate"}
-          </Button>
-          {loading ? <div className="h-64 animate-pulse rounded-2xl bg-muted" /> : null}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                onClick={() => void generate()}
+                disabled={loading || !promptToRun || needsReference}
+                className="h-10 px-5"
+              >
+                {loading ? "Generating…" : "Generate"}
+              </Button>
+              {loading ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="h-10"
+                  onClick={() => abortRef.current?.abort()}
+                >
+                  Stop waiting
+                </Button>
+              ) : null}
+            </div>
+            {needsReference ? (
+              <p className="text-xs text-muted-foreground">
+                Attach at least one reference image to use Seedream.
+              </p>
+            ) : null}
+          </div>
+          {loading ? (
+            <div className="space-y-2">
+              <div className="h-64 animate-pulse rounded-2xl bg-muted" />
+              {settings.provider === "atlascloud" ? (
+                <p className="text-sm text-muted-foreground" aria-live="polite">
+                  Seedream can take a few minutes at large sizes. Finished variations appear here
+                  as they arrive.
+                </p>
+              ) : null}
+            </div>
+          ) : null}
           {!loading && images.length > 0 ? <ImageGrid images={images} /> : null}
         </div>
       </section>

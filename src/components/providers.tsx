@@ -2,39 +2,47 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Toaster } from "@/components/ui/sonner";
-import {
-  clearStoredUserKey,
-  getUserKeyServerSnapshot,
-  getUserKeySnapshot,
-  saveStoredUserKey,
-  subscribeUserKey,
-} from "@/lib/gemini/key-store";
-import { USER_KEY_HEADER, isPlausibleUserKey } from "@/lib/gemini/user-key";
+import { ATLASCLOUD_KEY_HEADER } from "@/lib/atlascloud/user-key";
+import { atlascloudKeyStore, geminiKeyStore } from "@/lib/gemini/key-store";
+import { USER_KEY_HEADER } from "@/lib/gemini/user-key";
+import { isPlausibleUserKey } from "@/lib/api-key";
 import { clientReady, serverNotReady, subscribeToNothing } from "@/lib/hydration";
 
 export type PublicConfig = {
   requireUserKey: boolean;
   serverKeyAvailable: boolean;
+  serverAtlasKeyAvailable: boolean;
   mock: boolean;
+  atlasMock: boolean;
   textModel: string;
   imageModel: string;
+  atlasModel: string;
+  atlasTimeoutMs: number;
 };
 
 type KeyContextValue = {
   ready: boolean;
   userKey: string;
+  atlasKey: string;
   config: PublicConfig | null;
   saveUserKey: (key: string) => void;
   clearUserKey: () => void;
+  saveAtlasKey: (key: string) => void;
+  clearAtlasKey: () => void;
 };
 
 const KeyContext = createContext<KeyContextValue | null>(null);
 
 export function Providers({ children }: { children: React.ReactNode }) {
   const userKey = useSyncExternalStore(
-    subscribeUserKey,
-    getUserKeySnapshot,
-    getUserKeyServerSnapshot,
+    geminiKeyStore.subscribe,
+    geminiKeyStore.getSnapshot,
+    geminiKeyStore.getServerSnapshot,
+  );
+  const atlasKey = useSyncExternalStore(
+    atlascloudKeyStore.subscribe,
+    atlascloudKeyStore.getSnapshot,
+    atlascloudKeyStore.getServerSnapshot,
   );
   const ready = useSyncExternalStore(subscribeToNothing, clientReady, serverNotReady);
   const [config, setConfig] = useState<PublicConfig | null>(null);
@@ -55,16 +63,24 @@ export function Providers({ children }: { children: React.ReactNode }) {
   }, []);
 
   const saveUserKey = useCallback((key: string) => {
-    saveStoredUserKey(key);
+    geminiKeyStore.save(key);
   }, []);
 
   const clearUserKey = useCallback(() => {
-    clearStoredUserKey();
+    geminiKeyStore.clear();
+  }, []);
+
+  const saveAtlasKey = useCallback((key: string) => {
+    atlascloudKeyStore.save(key);
+  }, []);
+
+  const clearAtlasKey = useCallback(() => {
+    atlascloudKeyStore.clear();
   }, []);
 
   const value = useMemo(
-    () => ({ ready, userKey, config, saveUserKey, clearUserKey }),
-    [ready, userKey, config, saveUserKey, clearUserKey],
+    () => ({ ready, userKey, atlasKey, config, saveUserKey, clearUserKey, saveAtlasKey, clearAtlasKey }),
+    [ready, userKey, atlasKey, config, saveUserKey, clearUserKey, saveAtlasKey, clearAtlasKey],
   );
 
   return (
@@ -82,18 +98,21 @@ export function useKeyStatus() {
 }
 
 export function useApi() {
-  const { userKey } = useKeyStatus();
+  const { userKey, atlasKey } = useKeyStatus();
   return useCallback(
     (path: string, init: RequestInit = {}) => {
       const headers = new Headers(init.headers);
       if (userKey && isPlausibleUserKey(userKey)) {
         headers.set(USER_KEY_HEADER, userKey);
       }
+      if (atlasKey && isPlausibleUserKey(atlasKey)) {
+        headers.set(ATLASCLOUD_KEY_HEADER, atlasKey);
+      }
       if (init.body && !headers.has("content-type")) {
         headers.set("content-type", "application/json");
       }
       return fetch(path, { ...init, headers });
     },
-    [userKey],
+    [userKey, atlasKey],
   );
 }

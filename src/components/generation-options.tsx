@@ -8,35 +8,40 @@ export function GenerationOptions({
   count,
   onAspectRatio,
   onCount,
+  showAspectRatio = true,
 }: {
   aspectRatio: AspectRatio;
   count: number;
   onAspectRatio: (value: AspectRatio) => void;
   onCount: (value: number) => void;
+  /** Seedream sizes already imply an aspect ratio, so the picker is hidden there. */
+  showAspectRatio?: boolean;
 }) {
   return (
     <div className="flex flex-col gap-4">
-      <fieldset>
-        <legend className="mb-2 text-sm font-medium">Aspect ratio</legend>
-        <div className="flex flex-wrap gap-1.5">
-          {ASPECT_RATIOS.map((ratio) => (
-            <button
-              key={ratio}
-              type="button"
-              aria-pressed={aspectRatio === ratio}
-              onClick={() => onAspectRatio(ratio)}
-              className={cn(
-                "rounded-full border px-2.5 py-1 text-xs transition-colors",
-                aspectRatio === ratio
-                  ? "border-foreground bg-foreground text-background"
-                  : "border-border bg-card text-foreground hover:bg-muted",
-              )}
-            >
-              {ratio}
-            </button>
-          ))}
-        </div>
-      </fieldset>
+      {showAspectRatio ? (
+        <fieldset>
+          <legend className="mb-2 text-sm font-medium">Aspect ratio</legend>
+          <div className="flex flex-wrap gap-1.5">
+            {ASPECT_RATIOS.map((ratio) => (
+              <button
+                key={ratio}
+                type="button"
+                aria-pressed={aspectRatio === ratio}
+                onClick={() => onAspectRatio(ratio)}
+                className={cn(
+                  "rounded-full border px-2.5 py-1 text-xs transition-colors",
+                  aspectRatio === ratio
+                    ? "border-foreground bg-foreground text-background"
+                    : "border-border bg-card text-foreground hover:bg-muted",
+                )}
+              >
+                {ratio}
+              </button>
+            ))}
+          </div>
+        </fieldset>
+      ) : null}
       <fieldset>
         <legend className="mb-2 text-sm font-medium">Variations</legend>
         <div className="flex gap-1.5" role="group" aria-label="Number of images">
